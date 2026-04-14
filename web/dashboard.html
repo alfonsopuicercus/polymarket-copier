@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>polymarket-copier dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+  <main class="max-w-7xl mx-auto p-6 space-y-6">
+    <h1 class="text-2xl font-semibold">polymarket-copier</h1>
+
+    <section class="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <article class="bg-slate-800 rounded p-4"><p class="text-slate-400">PnL</p><p id="stat-pnl" class="text-xl">0</p></article>
+      <article class="bg-slate-800 rounded p-4"><p class="text-slate-400">Win Rate</p><p id="stat-win" class="text-xl">0%</p></article>
+      <article class="bg-slate-800 rounded p-4"><p class="text-slate-400">Trades</p><p id="stat-trades" class="text-xl">0</p></article>
+      <article class="bg-slate-800 rounded p-4"><p class="text-slate-400">Open Positions</p><p id="stat-pos" class="text-xl">0</p></article>
+    </section>
+
+    <section class="bg-slate-800 rounded p-4">
+      <h2 class="font-semibold mb-3">Settings</h2>
+      <div class="flex flex-wrap gap-3 items-center">
+        <select id="mode" class="bg-slate-700 rounded px-2 py-1">
+          <option value="paper">paper</option>
+          <option value="live">live</option>
+        </select>
+        <input id="poll" type="number" min="1" class="bg-slate-700 rounded px-2 py-1 w-28" placeholder="poll sec" />
+        <button id="save-settings" class="bg-cyan-600 px-3 py-1 rounded">Save</button>
+        <button id="run-scout" class="bg-emerald-600 px-3 py-1 rounded">Run Scout</button>
+      </div>
+    </section>
+
+    <section class="bg-slate-800 rounded p-4">
+      <h2 class="font-semibold mb-3">Wallets</h2>
+      <div class="flex flex-wrap gap-2 mb-3">
+        <input id="addr" class="bg-slate-700 rounded px-2 py-1" placeholder="0x..." />
+        <input id="label" class="bg-slate-700 rounded px-2 py-1" placeholder="label" />
+        <input id="ratio" class="bg-slate-700 rounded px-2 py-1 w-24" type="number" step="0.01" value="1.0" />
+        <button id="add-wallet" class="bg-cyan-600 px-3 py-1 rounded">Add</button>
+      </div>
+      <table class="w-full text-sm">
+        <thead class="text-slate-400"><tr><th class="text-left">Label</th><th class="text-left">Address</th><th>Ratio</th><th></th></tr></thead>
+        <tbody id="wallet-rows"></tbody>
+      </table>
+    </section>
+
+    <section class="bg-slate-800 rounded p-4">
+      <h2 class="font-semibold mb-3">Live Logs</h2>
+      <div id="logs" class="font-mono text-xs max-h-72 overflow-auto space-y-1"></div>
+    </section>
+  </main>
+
+  <script>
+    async function getJSON(url, options = {}) {
+      const res = await fetch(url, options);
+      if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+      return await res.json();
+    }
+
+    async function refreshStats() {
+      const s = await getJSON('/api/stats');
+      document.getElementById('stat-pnl').textContent = s.pnl.toFixed(2);
+      document.getElementById('stat-win').textContent = `${(s.win_rate * 100).toFixed(1)}%`;
+      document.getElementById('stat-trades').textContent = s.trade_count;
+      document.getElementById('stat-pos').textContent = s.positions_count;
+    }
+
+    async function refreshWallets() {
+      const wallets = await getJSON('/api/wallets');
+      const body = document.getElementById('wallet-rows');
+      body.innerHTML = '';
+      wallets.forEach(w => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${w.label}</td>
+          <td class="font-mono">${w.address}</td>
+          <td class="text-center">${w.copy_ratio}</td>
+          <td class="text-right"><button data-addr="${w.address}" class="remove bg-rose-700 px-2 py-1 rounded">Remove</button></td>
+        `;
+        body.appendChild(tr);
+      });
+      document.querySelectorAll('.remove').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await fetch(`/api/wallets/${btn.dataset.addr}`, { method: 'DELETE' });
+          await refreshWallets();
+        });
+      });
+    }
+
+    async function refreshSettings() {
+      const settings = await getJSON('/api/settings');
+      document.getElementById('mode').value = settings.mode;
+      document.getElementById('poll').value = settings.poll_interval;
+    }
+
+    function attachLogs() {
+      const logs = document.getElementById('logs');
+      const stream = new EventSource('/stream/logs');
+      stream.onmessage = (event) => {
+        const row = JSON.parse(event.data);
+        const line = document.createElement('div');
+        line.textContent = `[${row.level}] ${row.message}`;
+        logs.appendChild(line);
+        logs.scrollTop = logs.scrollHeight;
+      };
+    }
+
+    document.getElementById('add-wallet').addEventListener('click', async () => {
+      await getJSON('/api/wallets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          address: document.getElementById('addr').value,
+          label: document.getElementById('label').value,
+          copy_ratio: Number(document.getElementById('ratio').value || '1'),
+        }),
+      });
+      await refreshWallets();
+    });
+
+    document.getElementById('save-settings').addEventListener('click', async () => {
+      await getJSON('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: document.getElementById('mode').value,
+          poll_interval: Number(document.getElementById('poll').value || '30'),
+        }),
+      });
+    });
+
+    document.getElementById('run-scout').addEventListener('click', async () => {
+      await getJSON('/api/scout/run', { method: 'POST' });
+    });
+
+    async function boot() {
+      await refreshSettings();
+      await refreshStats();
+      await refreshWallets();
+      attachLogs();
+      setInterval(refreshStats, 10000);
+      setInterval(refreshWallets, 10000);
+    }
+    boot();
+  </script>
+</body>
+</html>
